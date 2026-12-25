@@ -5,6 +5,7 @@ pub enum AtlasError {
     Io(std::io::Error),
     Osm(osmpbfreader::Error),
     IdAlreadyExists,
+    UnknownTurf,
 }
 
 impl From<std::io::Error> for AtlasError {

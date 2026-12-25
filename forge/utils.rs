@@ -5,8 +5,8 @@ use geo::{LineString, MultiPolygon, Polygon as GeoPolygon};
 use geo::{Point, Polygon};
 use osmpbfreader::{NodeId, Relation};
 use osmpbfreader::{OsmId, OsmObj};
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap};
 
 pub fn rel_admin_centre(
     r: &Relation, objs: &BTreeMap<OsmId, OsmObj>,
@@ -26,6 +26,44 @@ pub fn rel_admin_centre(
     }
 
     None
+}
+
+pub fn build_en_name(
+    name: &str, locales: &HashMap<String, String>,
+) -> Result<String, Vec<String>> {
+    if let Some(en) = locales.get(name) {
+        return Ok(en.clone());
+    }
+
+    let mut out = String::with_capacity(name.len());
+    let mut not_found = Vec::with_capacity(5);
+    for word in name.split([' ', '-', '_', '(', ')']) {
+        let word = word.trim();
+        if word.is_empty() {
+            continue;
+        }
+
+        if word.is_ascii() {
+            out.push_str(word);
+            out.push(' ');
+            continue;
+        }
+
+        let Some(ew) = locales.get(word) else {
+            not_found.push(word.to_string());
+            continue;
+        };
+
+        out.push_str(ew);
+        out.push(' ');
+    }
+
+    if not_found.is_empty() {
+        out.pop();
+        return Ok(out);
+    }
+
+    Err(not_found)
 }
 
 pub fn build_geo_polygons(
@@ -135,8 +173,16 @@ pub fn build_geo_polygons(
 }
 
 pub fn name_en_to_id(name: &str) -> String {
-    const IG: &[&str] =
-        &["province", "county", "community", "governorate", "district"];
+    const IG: &[&str] = &[
+        "province",
+        "county",
+        "community",
+        "governorate",
+        "district",
+        "city",
+        "town",
+        "village",
+    ];
 
     name.split(' ')
         .filter_map(|sq| {
@@ -193,13 +239,35 @@ pub fn get_safe_interior_point(poly: &Polygon<f64>) -> Option<Point<f64>> {
 }
 
 pub fn clean_name(name: String) -> String {
-    if let Some(n) = name.strip_prefix("استان ") {
-        return n.trim().to_string();
-    }
+    const PREFIXES: &[&str] = &[
+        "استان ",
+        "شهرستان ",
+        "روستای ",
+        "شهر ",
+        "فاز",
+        "ناحیه ",
+        "شهرک ",
+        "منطقه ",
+        "محله ",
+    ];
 
-    if let Some(n) = name.strip_prefix("شهرستان ") {
-        return n.trim().to_string();
-    }
+    PREFIXES
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .map(|rest| rest.trim().to_string())
+        .unwrap_or(name)
 
-    name
+    // if let Some(n) = name.strip_prefix("استان ") {
+    //     return n.trim().to_string();
+    // }
+    //
+    // if let Some(n) = name.strip_prefix("شهرستان ") {
+    //     return n.trim().to_string();
+    // }
+    //
+    // if let Some(n) = name.strip_prefix("روستای ") {
+    //     return n.trim().to_string();
+    // }
+    //
+    // name
 }
