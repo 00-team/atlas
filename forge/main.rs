@@ -1,6 +1,6 @@
-use geo::algorithm::bounding_rect::BoundingRect;
-use geo::{HasDimensions, MultiPolygon};
-use osmpbfreader::{OsmObj, OsmPbfReader};
+use geo::{Area, HasDimensions};
+use osmpbfreader::{OsmId, OsmObj, OsmPbfReader};
+use rstar::RTree;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 
@@ -31,19 +31,66 @@ fn main() -> Result<(), AtlasError> {
     let file = File::open(&filename).expect("Failed to open PBF");
     let mut pbf = OsmPbfReader::new(file);
 
-    let objs =
-        pbf.get_objs_and_deps(|obj| TurfKind::from_tags(&obj.tags()).is_ok())?;
+    let objs = pbf.get_objs_and_deps(|obj| {
+        if TurfKind::from_tags(&obj.tags()).is_ok() {
+            return true;
+        }
 
-    // let mut place_centers = HashMap::with_capacity(10_000);
+        obj.tags()
+            .get("landuse")
+            .map(|e| e.as_str() == "residential")
+            .unwrap_or(false)
+    })?;
 
-    fn mpbb(mp: &MultiPolygon<f64>) -> rstar::AABB<[f64; 2]> {
-        let rect = mp.bounding_rect().unwrap();
-        rstar::AABB::from_corners(
-            [rect.min().x, rect.min().y],
-            [rect.max().x, rect.max().y],
-        )
+    let mut residentials = Vec::with_capacity(15_000_000);
+    let mut seen_ids = HashSet::with_capacity(objs.len());
+
+    for obj in objs.values() {
+        let tags = obj.tags();
+        let Some(landuse) = tags.get("landuse") else { continue };
+        if landuse.as_str() != "residential" {
+            continue;
+        }
+
+        let poly = match obj {
+            OsmObj::Way(way) => {
+                seen_ids.extend(way.nodes.iter().map(|nid| OsmId::Node(*nid)));
+                utils::way_build_geo_polygons(way, &objs)
+            }
+            OsmObj::Relation(rel) => {
+                seen_ids.extend(rel.refs.iter().map(|r| r.member));
+                utils::rel_build_geo_polygons(rel, &objs)
+            }
+            _ => continue,
+        };
+
+        seen_ids.insert(obj.id());
+        if poly.is_empty() {
+            continue;
+        }
+
+        let Some(inside) = get_safe_interior_point(&poly[0]) else {
+            continue;
+        };
+
+        let turf = Turf {
+            parent: 0,
+            id: 0,
+
+            name: String::new(),
+            slug: String::new(),
+            osmids: HashSet::from([obj.id().inner_id()]),
+            bbox: utils::mpbb(&poly),
+            inside,
+            area: poly.unsigned_area(),
+            poly,
+            center: None,
+            kind: TurfKind::Village,
+        };
+        residentials.push(turf);
     }
 
+    // let mut place_centers = HashMap::with_capacity(10_000);
     // fn cbbox(p: geo::Point<f64>, kind: TurfKind) -> rstar::AABB<[f64; 2]> {
     //     const EARTH_RADIUS_M: f64 = 6371008.8;
     //
@@ -62,35 +109,15 @@ fn main() -> Result<(), AtlasError> {
     //     )
     // }
 
-    // for obj in objs.values() {
-    //     let tags = obj.tags();
-    //     let Some(name) = tags.get("name") else { continue };
-    //     let name = utils::clean_name(tools::text_normalize(name.as_str()));
-    //
-    //     let Ok(turf_kind) = TurfKind::from_tags(tags) else { continue };
-    //
-    //     let p = match obj {
-    //         OsmObj::Node(node) => {
-    //             let x = node.decimicro_lon as f64 / 1e7;
-    //             let y = node.decimicro_lat as f64 / 1e7;
-    //             geo::Point::new(x, y)
-    //         }
-    //         OsmObj::Relation(r) => {
-    //             let Some(p) = rel_admin_centre(r, &objs) else { continue };
-    //             p
-    //         }
-    //         _ => continue,
-    //     };
-    //
-    //     place_centers.insert(name, p);
-    // }
-
     let mut no_en_locale = HashSet::with_capacity(10_000);
-    let mut seen_ids = HashSet::with_capacity(objs.len());
     let mut added = 0u64;
 
-    for obj in objs.values() {
+    let total = objs.len();
+    for (i, obj) in objs.values().enumerate() {
         let OsmObj::Relation(rel) = obj else { continue };
+        if seen_ids.contains(&obj.id()) {
+            continue;
+        }
 
         let tags = obj.tags();
         let Ok(kind) = TurfKind::from_tags(tags) else { continue };
@@ -113,10 +140,11 @@ fn main() -> Result<(), AtlasError> {
         let slug = utils::name_en_to_id(&name_en);
         let center = rel_admin_centre(rel, &objs);
 
-        let poly = utils::build_geo_polygons(rel, &objs);
+        let poly = utils::rel_build_geo_polygons(rel, &objs);
         if poly.is_empty() {
             println!(
-                "\x1b[33mwarning\x1b[m no geo for {kind:?} {name} | {slug}"
+                "\x1b[33mwarning\x1b[m no geo for {} {kind:?} {name} | {slug}",
+                rel.id.0
             );
             continue;
         }
@@ -137,9 +165,10 @@ fn main() -> Result<(), AtlasError> {
 
             name,
             slug,
-            osmid: obj.id().inner_id(),
-            bbox: mpbb(&poly),
+            osmids: HashSet::from([obj.id().inner_id()]),
+            bbox: utils::mpbb(&poly),
             inside,
+            area: poly.unsigned_area(),
             poly,
             center,
             kind,
@@ -147,220 +176,101 @@ fn main() -> Result<(), AtlasError> {
         if sdb.add_or_update(turf) {
             added += 1;
         }
+
+        if i % 1000 == 0 {
+            println!("{i}/{total} | added: {added}");
+        }
     }
 
-    // for obj in objs.values() {
-    //     if seen_ids.contains(&obj.id()) {
-    //         continue;
-    //     }
-    //
-    //     let tags = obj.tags();
-    //     let Some(name) = tags.get("name") else { continue };
-    //     let name = utils::clean_name(tools::text_normalize(name.as_str()));
-    //
-    //     let name_en = match tags.get("name:en") {
-    //         Some(ne) => ne.to_string(),
-    //         None => match utils::build_en_name(&name, &en_locale) {
-    //             Ok(v) => v,
-    //             Err(missing) => {
-    //                 no_en_locale.extend(missing);
-    //                 continue;
-    //             }
-    //         },
-    //     };
-    //
-    //     let slug = utils::name_en_to_id(&name_en);
-    //
-    //     let OsmObj::Node(node) = obj else { continue };
-    //     seen_ids.insert(obj.id());
-    //
-    //     let Ok(kind) = TurfKind::from_tags(tags) else { continue };
-    //     if kind.radius_m() < 1.0 {
-    //         println!(
-    //             "\x1b[33mwarning\x1b[m {kind:?} cant be a point {name} | {slug}"
-    //         );
-    //
-    //         continue;
-    //     }
-    //
-    //     let center = geo::Point::new(
-    //         node.decimicro_lon as f64 / 1e7,
-    //         node.decimicro_lat as f64 / 1e7,
-    //     );
-    //
-    //     let turf = Turf {
-    //         name,
-    //         slug,
-    //         id: 0,
-    //         bbox: cbbox(center, kind),
-    //         osmid: obj.id().inner_id(),
-    //         poly: None,
-    //         parent: 0,
-    //         center: Some(center),
-    //         inside: center,
-    //         kind,
-    //     };
-    //     if sdb.add_or_update(turf) {
-    //         added += 1;
-    //     }
-    // }
+    residentials.retain(|t| {
+        !sdb.tree_all
+            .locate_in_envelope_intersecting(t.bbox)
+            .any(|f| t.overlap(f, 0.4))
+    });
+
+    let residentials = RTree::bulk_load(residentials);
+
+    for (i, obj) in objs.values().enumerate() {
+        if seen_ids.contains(&obj.id()) {
+            continue;
+        }
+        let OsmObj::Node(node) = obj else { continue };
+
+        let tags = obj.tags();
+        let Ok(kind) = TurfKind::from_tags(tags) else { continue };
+
+        let Some(name) = tags.get("name") else { continue };
+        let name = utils::clean_name(tools::text_normalize(name.as_str()));
+
+        let name_en = if let Some(ne) = tags.get("name:en") {
+            ne.to_string()
+        } else {
+            match utils::build_en_name(&name, &en_locale) {
+                Err(v) => {
+                    no_en_locale.extend(v);
+                    continue;
+                }
+                Ok(v) => v,
+            }
+        };
+
+        let slug = utils::name_en_to_id(&name_en);
+
+        let x = node.decimicro_lon as f64 / 1e7;
+        let y = node.decimicro_lat as f64 / 1e7;
+
+        let center = geo::Point::new(x, y);
+
+        seen_ids.insert(obj.id());
+
+        // if sdb
+        //     .tree_map
+        //     .get(&TurfGroup::Settlement)
+        //     .and_then(|tree| tree.locate_at_point([x, y]))
+        //     .is_some()
+        // {
+        //     continue;
+        // }
+
+        let Some(rturf) = residentials.locate_at_point([x, y]) else {
+            continue;
+        };
+
+        let mut turf = Turf {
+            parent: 0,
+            id: 0,
+
+            name,
+            slug,
+            osmids: Default::default(),
+            bbox: rturf.bbox,
+            inside: rturf.inside,
+            poly: rturf.poly.clone(),
+            area: rturf.area,
+            center: Some(center),
+            kind,
+        };
+        turf.osmids.insert(obj.id().inner_id());
+        turf.osmids.extend(&rturf.osmids);
+        if sdb.add_or_update(turf) {
+            added += 1;
+        }
+
+        if i % 1000 == 0 {
+            println!("{i}/{total} | added: {added}");
+        }
+    }
 
     for w in no_en_locale {
         eprintln!(r#"  "{w}": "","#)
     }
 
-    println!("added: {added}");
+    println!("added: {added}\nfinding dups");
 
-    // std::fs::write("turf_map.json", &serde_json::to_vec_pretty(&turf_map)?)?;
-
-    // if regions.is_empty() && nations.len() == 1 {
-    //     let n = &nations[0];
-    //     let r = db::Region {
-    //         index: 0,
-    //         canton_index: vec!["<empty>".to_string()],
-    //         poly: n.poly.clone(),
-    //         cantons: Default::default(),
-    //         id: n.id.clone(),
-    //         name: n.name.clone(),
-    //         nation: n.id.clone(),
-    //         bounding_box: mpbb(&n.poly),
-    //         center: n.center,
-    //     };
-    //     regions.push(r);
-    // }
-    //
-    // println!("Assembling hierarchy natively via Point-in-Polygon...");
-    //
-    // fn get_index(index: &mut Vec<String>, id: &str) -> usize {
-    //     let mut empty_idx = 0;
-    //     for (x, old_id) in index.iter().skip(1).enumerate() {
-    //         if old_id.is_empty() && empty_idx == 0 {
-    //             empty_idx = x;
-    //             continue;
-    //         }
-    //
-    //         if old_id == id {
-    //             return x;
-    //         }
-    //     }
-    //
-    //     if empty_idx != 0 {
-    //         index[empty_idx] = id.to_string();
-    //         return empty_idx;
-    //     }
-    //
-    //     if index.is_empty() {
-    //         index.push("<empty>".to_string());
-    //     }
-    //
-    //     let idx = index.len();
-    //     index.push(id.to_string());
-    //     idx
-    // }
-    //
-    // fn poly_cmp(a: &MultiPolygon<f64>, b: &MultiPolygon<f64>) -> bool {
-    //     a.unsigned_area() >= b.unsigned_area()
-    // }
-    //
-    // for mut n in nations {
-    //     assert!(!n.id.is_empty());
-    //     if let Some(old) = sdb.nations.get_mut(&n.id) {
-    //         if !poly_cmp(&n.poly, &old.poly) {
-    //             println!("\x1b[33mnation\x1b[m {} already exists", n.name);
-    //         } else {
-    //             println!("\x1b[32mupdating nation\x1b[m {}", n.name);
-    //             old.poly = n.poly;
-    //             old.regions.clear();
-    //         }
-    //         continue;
-    //     }
-    //
-    //     n.index = get_index(&mut sdb.index, &n.id);
-    //     sdb.nations.insert(n.id.clone(), n);
-    // }
-    //
-    // for mut r in regions {
-    //     assert!(!r.id.is_empty());
-    //     let Some(rc) = utils::get_safe_interior_point(&r.poly[0]) else {
-    //         println!("\x1b[31mERR: {}", r.name);
-    //         continue;
-    //     };
-    //
-    //     let nation_id =
-    //         nations_ids.iter().find(|&id| sdb.nations[id].poly.contains(&rc));
-    //
-    //     let Some(nation_id) = nation_id else {
-    //         println!(
-    //             "\x1b[93mWarning\x1b[m: Region '{}' center fell completely outside all Nations.",
-    //             r.name
-    //         );
-    //         continue;
-    //     };
-    //
-    //     let nation = sdb.nations.get_mut(nation_id).unwrap();
-    //
-    //     if let Some(old) = nation.regions.get_mut(&r.id) {
-    //         if !poly_cmp(&r.poly, &old.poly) {
-    //             println!("\x1b[33mregion\x1b[m {} already exists", r.name);
-    //         } else {
-    //             println!("\x1b[32mupdating region\x1b[m {}", r.name);
-    //             old.poly = r.poly;
-    //             old.cantons.clear();
-    //         }
-    //         continue;
-    //     }
-    //
-    //     r.index = get_index(&mut nation.regions_index, &r.id);
-    //     r.nation = nation.id.clone();
-    //     nation.regions.insert(r.id.clone(), r);
-    // }
-    //
-    // for mut c in cantons {
-    //     assert!(!c.id.is_empty());
-    //     let Some(cc) = utils::get_safe_interior_point(&c.poly[0]) else {
-    //         println!("\x1b[31mERR: {}", c.name);
-    //         continue;
-    //     };
-    //
-    //     let nid =
-    //         nations_ids.iter().find(|&id| sdb.nations[id].poly.contains(&cc));
-    //
-    //     let Some(nation_id) = nid else {
-    //         println!(
-    //             "\x1b[93mWarning\x1b[m: Canton '{}' center fell completely outside all Nations.",
-    //             c.name
-    //         );
-    //         continue;
-    //     };
-    //
-    //     let nation = sdb.nations.get_mut(nation_id).unwrap();
-    //     let region = nation.regions.values_mut().find(|r| r.poly.contains(&cc));
-    //
-    //     let Some(region) = region else {
-    //         println!(
-    //             "\x1b[93mWarning\x1b[m: canton '{}' center fell completely outside all regions.",
-    //             c.name
-    //         );
-    //         continue;
-    //     };
-    //
-    //     if let Some(old) = region.cantons.get_mut(&c.id) {
-    //         if !poly_cmp(&c.poly, &old.poly) {
-    //             println!("\x1b[33mcanton\x1b[m {} already exists", c.name);
-    //         } else {
-    //             println!("\x1b[32mupdating canton\x1b[m {}", c.name);
-    //             old.poly = c.poly;
-    //         }
-    //         continue;
-    //     }
-    //
-    //     c.index = get_index(&mut region.canton_index, &c.id);
-    //     c.nation = region.nation.clone();
-    //     c.region = region.id.clone();
-    //     region.cantons.insert(c.id.clone(), c);
-    // }
-
+    // sdb.find_dups();
+    println!("re parenting");
     sdb.re_parent();
+    println!("saving to {DB_PATH}");
     sdb.save(DB_PATH)?;
 
     Ok(())

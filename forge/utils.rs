@@ -66,7 +66,13 @@ pub fn build_en_name(
     Err(not_found)
 }
 
-pub fn build_geo_polygons(
+pub fn way_build_geo_polygons(
+    way: &osmpbfreader::Way, objs: &BTreeMap<OsmId, OsmObj>,
+) -> MultiPolygon<f64> {
+    build_geo_polygons(vec![way.nodes.clone()], objs)
+}
+
+pub fn rel_build_geo_polygons(
     rel: &osmpbfreader::Relation, objs: &BTreeMap<OsmId, OsmObj>,
 ) -> MultiPolygon<f64> {
     // 1. Collect all "outer" ways as lists of NodeIds
@@ -88,6 +94,12 @@ pub fn build_geo_polygons(
         unstitched_ways.push(way.nodes.clone());
     }
 
+    build_geo_polygons(unstitched_ways, objs)
+}
+
+fn build_geo_polygons(
+    mut unstitched_ways: Vec<Vec<NodeId>>, objs: &BTreeMap<OsmId, OsmObj>,
+) -> MultiPolygon<f64> {
     let mut polies = Vec::new();
 
     // 2. Loop until all disjointed rings (exclaves) are processed
@@ -182,19 +194,50 @@ pub fn name_en_to_id(name: &str) -> String {
         "city",
         "town",
         "village",
+        "zone",
+        "shahrak",
+        "phase",
     ];
 
-    name.split(' ')
+    let mut id = name
+        .split([' ', '-', '(', ')', '_'])
         .filter_map(|sq| {
+            if sq.is_empty() {
+                return None;
+            }
+
             let mut sq = sq.to_lowercase();
             if IG.contains(&sq.as_str()) {
                 return None;
             }
-            sq = sq.replace('-', "_").replace('\'', "_");
+            sq = sq
+                .replace('_', "-")
+                .replace('(', "-")
+                .replace(')', "-")
+                .replace('\'', "-")
+                .replace("--", "-")
+                .replace("--", "-");
+
+            if sq.chars().filter(|c| c.is_ascii_alphanumeric()).count() == 0 {
+                return None;
+            }
+
             Some(sq)
         })
         .collect::<Vec<_>>()
-        .join("_")
+        .join("-")
+        .replace("--", "-")
+        .replace("--", "-");
+
+    if let Some(ss) = id.strip_suffix('-') {
+        id = ss.to_string();
+    }
+
+    if let Some(ss) = id.strip_prefix('-') {
+        id = ss.to_string();
+    }
+
+    id
 }
 
 /// Finds a point that is guaranteed to be strictly inside the polygon,
@@ -251,11 +294,18 @@ pub fn clean_name(name: String) -> String {
         "محله ",
     ];
 
-    PREFIXES
+    let out = PREFIXES
         .iter()
         .find_map(|prefix| name.strip_prefix(prefix))
         .map(|rest| rest.trim().to_string())
-        .unwrap_or(name)
+        .unwrap_or(name);
+
+    let Some((a, _)) = out.split_once(' ') else { return out };
+    if a.parse::<u32>().is_ok() {
+        return a.to_string();
+    }
+
+    out
 
     // if let Some(n) = name.strip_prefix("استان ") {
     //     return n.trim().to_string();
@@ -270,4 +320,12 @@ pub fn clean_name(name: String) -> String {
     // }
     //
     // name
+}
+
+pub fn mpbb(mp: &MultiPolygon<f64>) -> rstar::AABB<[f64; 2]> {
+    let rect = mp.bounding_rect().unwrap();
+    rstar::AABB::from_corners(
+        [rect.min().x, rect.min().y],
+        [rect.max().x, rect.max().y],
+    )
 }
