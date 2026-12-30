@@ -28,6 +28,26 @@ pub fn rel_admin_centre(
     None
 }
 
+pub fn rel_label(
+    r: &Relation, objs: &BTreeMap<OsmId, OsmObj>,
+) -> Option<geo::Point> {
+    for rf in r.refs.iter() {
+        if rf.role != "label" {
+            continue;
+        }
+        let Some(OsmObj::Node(n)) = objs.get(&rf.member) else {
+            continue;
+        };
+
+        let x = n.decimicro_lon as f64 / 1e7;
+        let y = n.decimicro_lat as f64 / 1e7;
+
+        return Some(geo::Point::new(x, y));
+    }
+
+    None
+}
+
 pub fn build_en_name(
     name: &str, locales: &HashMap<String, String>,
 ) -> Result<String, Vec<String>> {
@@ -197,6 +217,7 @@ pub fn name_en_to_id(name: &str) -> String {
         "zone",
         "shahrak",
         "phase",
+        "island",
     ];
 
     let mut id = name
@@ -292,6 +313,7 @@ pub fn clean_name(name: String) -> String {
         "شهرک ",
         "منطقه ",
         "محله ",
+        "جزیره ",
     ];
 
     let out = PREFIXES

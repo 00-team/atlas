@@ -21,6 +21,8 @@ pub enum TurfKind {
     Region,
     /// شهرستان
     Canton,
+    /// جزیره
+    Island,
     /// کلان شهر. شهر بزرگ
     City,
     /// شهر
@@ -60,6 +62,7 @@ impl TurfKind {
 
     pub fn from_place(tags: &Tags) -> Option<Self> {
         Some(match tags.get("place")?.as_str() {
+            "island" => Self::Island,
             "city" => Self::City,
             "town" => Self::Town,
             "village" => Self::Village,
@@ -74,6 +77,7 @@ impl TurfKind {
             Self::Nation => TurfGroup::Nation,
             Self::Region => TurfGroup::Region,
             Self::Canton => TurfGroup::Canton,
+            Self::Island => TurfGroup::Island,
             Self::City | Self::Town | Self::Village => TurfGroup::Settlement,
             Self::District => TurfGroup::District,
             Self::Mahale => TurfGroup::Mahale,
@@ -85,6 +89,7 @@ impl TurfKind {
             Self::Nation => "کشور",
             Self::Region => "استان",
             Self::Canton => "شهرستان",
+            Self::Island => "جزیره",
             Self::City => "شهر",
             Self::Town => "شهر",
             Self::Village => "روستای",
@@ -99,6 +104,7 @@ pub enum TurfGroup {
     Nation,
     Region,
     Canton,
+    Island,
     /// City, Town, Village
     Settlement,
     District,
@@ -111,7 +117,8 @@ impl TurfGroup {
             Self::Nation => return None,
             Self::Region => Self::Nation,
             Self::Canton => Self::Region,
-            Self::Settlement => Self::Canton,
+            Self::Island => Self::Canton,
+            Self::Settlement => Self::Island,
             Self::District => Self::Settlement,
             Self::Mahale => Self::District,
         })

@@ -1,4 +1,4 @@
-use geo::{Area, HasDimensions};
+use geo::{Area, Contains, HasDimensions};
 use osmpbfreader::{OsmObj, OsmPbfReader};
 use rstar::RTree;
 use std::collections::{HashMap, HashSet};
@@ -6,7 +6,7 @@ use std::fs::File;
 
 use crate::db::{SectorDb, Turf, TurfKind};
 use crate::error::AtlasError;
-use crate::utils::{get_safe_interior_point, rel_admin_centre};
+use crate::utils::{get_safe_interior_point, rel_admin_centre, rel_label};
 
 mod db;
 mod error;
@@ -128,7 +128,8 @@ fn main() -> Result<(), AtlasError> {
         };
 
         let slug = utils::name_en_to_id(&name_en);
-        let center = rel_admin_centre(rel, &objs);
+        let mut center =
+            rel_admin_centre(rel, &objs).or_else(|| rel_label(rel, &objs));
 
         let poly = utils::rel_build_geo_polygons(rel, &objs);
         if poly.is_empty() {
@@ -137,6 +138,12 @@ fn main() -> Result<(), AtlasError> {
                 rel.id.0
             );
             continue;
+        }
+
+        if let Some(c) = center {
+            if !poly.contains(&c) {
+                center = None;
+            }
         }
 
         seen_ids.extend(rel.refs.iter().map(|r| r.member));
