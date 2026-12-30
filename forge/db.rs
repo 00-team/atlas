@@ -440,21 +440,22 @@ impl SectorDb {
             }
         }
 
-        self.turfs.retain(|t| {
-            if t.parent != 0 || t.kind == TurfKind::Nation {
-                return true;
-            }
-
-            // let p = t.point();
-            // println!(
-            //     "no parent for {:?} {} | {},{}",
-            //     t.kind,
-            //     t.name,
-            //     p.y(),
-            //     p.x()
-            // );
-            false
-        });
+        // NOTE: you cannot delete anything cus the id and parents gets fucked
+        // self.turfs.retain(|t| {
+        //     if t.parent != 0 || t.kind == TurfKind::Nation {
+        //         return true;
+        //     }
+        //
+        //     // let p = t.point();
+        //     // println!(
+        //     //     "no parent for {:?} {} | {},{}",
+        //     //     t.kind,
+        //     //     t.name,
+        //     //     p.y(),
+        //     //     p.x()
+        //     // );
+        //     false
+        // });
     }
 
     pub fn save(&self, name: &str) -> std::io::Result<()> {
