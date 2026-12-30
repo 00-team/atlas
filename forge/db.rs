@@ -1,5 +1,5 @@
 use geo::{
-    Area, BooleanOps, Distance, Euclidean, Haversine, Intersects, MultiPolygon,
+    Area, BooleanOps, Contains, Distance, Euclidean, Haversine, MultiPolygon,
     Point,
 };
 use osmpbfreader::Tags;
@@ -35,7 +35,7 @@ pub enum TurfKind {
 
 impl TurfKind {
     pub fn from_tags(tags: &Tags) -> Result<Self, AtlasError> {
-        let turf = Self::from_place(tags).or_else(|| Self::from_admin(tags));
+        let turf = Self::from_admin(tags).or_else(|| Self::from_place(tags));
 
         if let Some(turf) = turf {
             return Ok(turf);
@@ -223,7 +223,7 @@ impl rstar::PointDistance for Turf {
 
     fn contains_point(&self, p: &[f64; 2]) -> bool {
         self.bbox.contains_point(p)
-            && self.poly.intersects(&Point::new(p[0], p[1]))
+            && self.poly.contains(&Point::new(p[0], p[1]))
     }
 }
 
@@ -338,7 +338,11 @@ impl SectorDb {
 
     fn find_dup(&self, turf: &Turf) -> Option<u32> {
         for f in self.tree_all.locate_in_envelope_intersecting(turf.bbox) {
-            if turf.overlap(&f, 0.92) {
+            if turf.overlap(&f, 0.98) {
+                println!(
+                    "[\x1b[35mDUP\x1b[m] {:?} {} dup of {:?} {}",
+                    turf.kind, turf.name, f.kind, f.name
+                );
                 return Some(f.id);
             }
         }
@@ -416,7 +420,17 @@ impl SectorDb {
                 let mut pps = Vec::with_capacity(10);
                 for p in map.locate_all_at_point([point.x(), point.y()]) {
                     // pps.push((p, overlap(&t.poly, &p.poly)));
-                    pps.push((p, Haversine.distance(point, p.point())));
+                    pps.push((
+                        TurfLabel::from(p),
+                        Haversine.distance(point, p.point()),
+                    ));
+                }
+
+                if t.name == "شمیرانات" {
+                    println!(
+                        "parent of {} {point:?}, {pkind:?}\n{pps:?}",
+                        t.name
+                    );
                 }
 
                 if pps.is_empty() {
@@ -472,10 +486,11 @@ impl SectorDb {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TurfLabel {
     pub name: String,
     pub slug: String,
+    pub id: u32,
     pub parent: u32,
     pub kind: TurfKind,
     pub osmids: HashSet<i64>,
@@ -484,6 +499,7 @@ pub struct TurfLabel {
 impl From<&Turf> for TurfLabel {
     fn from(value: &Turf) -> Self {
         Self {
+            id: value.id,
             name: value.name.clone(),
             slug: value.slug.clone(),
             kind: value.kind,

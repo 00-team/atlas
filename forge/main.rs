@@ -1,5 +1,5 @@
 use geo::{Area, HasDimensions};
-use osmpbfreader::{OsmId, OsmObj, OsmPbfReader};
+use osmpbfreader::{OsmObj, OsmPbfReader};
 use rstar::RTree;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -43,7 +43,6 @@ fn main() -> Result<(), AtlasError> {
     })?;
 
     let mut residentials = Vec::with_capacity(15_000_000);
-    let mut seen_ids = HashSet::with_capacity(objs.len());
 
     for obj in objs.values() {
         let tags = obj.tags();
@@ -53,18 +52,11 @@ fn main() -> Result<(), AtlasError> {
         }
 
         let poly = match obj {
-            OsmObj::Way(way) => {
-                seen_ids.extend(way.nodes.iter().map(|nid| OsmId::Node(*nid)));
-                utils::way_build_geo_polygons(way, &objs)
-            }
-            OsmObj::Relation(rel) => {
-                seen_ids.extend(rel.refs.iter().map(|r| r.member));
-                utils::rel_build_geo_polygons(rel, &objs)
-            }
+            OsmObj::Way(way) => utils::way_build_geo_polygons(way, &objs),
+            OsmObj::Relation(rel) => utils::rel_build_geo_polygons(rel, &objs),
             _ => continue,
         };
 
-        seen_ids.insert(obj.id());
         if poly.is_empty() {
             continue;
         }
@@ -111,13 +103,11 @@ fn main() -> Result<(), AtlasError> {
 
     let mut no_en_locale = HashSet::with_capacity(10_000);
     let mut added = 0u64;
+    let mut seen_ids = HashSet::with_capacity(objs.len());
 
     let total = objs.len();
     for (i, obj) in objs.values().enumerate() {
         let OsmObj::Relation(rel) = obj else { continue };
-        if seen_ids.contains(&obj.id()) {
-            continue;
-        }
 
         let tags = obj.tags();
         let Ok(kind) = TurfKind::from_tags(tags) else { continue };
